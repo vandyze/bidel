@@ -8,7 +8,7 @@ import neighbors_index
 from database import Base, SessionLocal, engine
 from neighbors_index import build_index
 import deps  # noqa: F401  (ساخت پوشهٔ media)
-from routers import auth_routes, user_routes, poems, keywords, khanesh, pajvak
+from routers import auth_routes, user_routes, poems, keywords, khanesh, pajvak, contact
 
 # migrationهای قدیمی فرض می‌کنند جدول‌ها از قبل هست، پس create_all فعلاً لازم است
 Base.metadata.create_all(bind=engine)
@@ -62,5 +62,5 @@ async def add_cache_headers(request: Request, call_next):
 
 
 # ترتیب include مهم است: مسیرهای خاص‌تر باید قبل از مسیرهای پارامتری بیایند
-for _r in (auth_routes, user_routes, poems, keywords, khanesh, pajvak):
+for _r in (auth_routes, user_routes, poems, keywords, khanesh, pajvak, contact):
     app.include_router(_r.router)

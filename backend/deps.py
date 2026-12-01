@@ -52,6 +52,7 @@ MAQAM_NEUTRAL = "#9a9482"
 
 
 bearer_scheme = HTTPBearer()
+optional_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 _TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S)
@@ -114,6 +115,19 @@ def get_current_user(
     if int(payload.get("ver", 0)) != int(user.token_version or 0):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="نشست منقضی شده است")
     return user
+
+
+def get_current_user_optional(
+    credentials: HTTPAuthorizationCredentials | None = Depends(optional_bearer_scheme),
+    db: Session = Depends(get_db),
+) -> models.User | None:
+    """مثل get_current_user اما برای مسیرهایی که مهمان هم مجاز است (مثل فرم تماس)."""
+    if credentials is None:
+        return None
+    try:
+        return get_current_user(credentials, db)
+    except HTTPException:
+        return None
 
 
 def require_admin(current_user: models.User = Depends(get_current_user)) -> models.User:

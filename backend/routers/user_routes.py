@@ -16,6 +16,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, field_validator
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -241,13 +242,30 @@ def record_ghazal_view(
         models.GhazalView.user_id == current_user.id,
         models.GhazalView.ghazal_id == ghazal.id,
     ).first()
+    now = utcnow()
     today = tehran_today()
+
+    # ثبت رویداد بازدید برای صفحهٔ تاریخچه (با پنجرهٔ dedupe تا رفرش‌های پیاپی شمرده نشوند)
+    dedupe = int(os.getenv("VISIT_DEDUPE_SECONDS", "300"))
+    last_visit = (
+        db.query(models.GhazalVisit)
+        .filter(
+            models.GhazalVisit.user_id == current_user.id,
+            models.GhazalVisit.ghazal_id == ghazal.id,
+        )
+        .order_by(models.GhazalVisit.visited_at.desc())
+        .first()
+    )
+    if last_visit is None or (now - last_visit.visited_at).total_seconds() >= dedupe:
+        db.add(models.GhazalVisit(user_id=current_user.id, ghazal_id=ghazal.id, visited_at=now))
+
     if view:
         if view.last_viewed_at.replace(tzinfo=timezone.utc).astimezone(IRAN_TZ).date() < today:
             view.view_count += 1
-            view.last_viewed_at = utcnow()
+        view.last_viewed_at = now
     else:
-        view = models.GhazalView(user_id=current_user.id, ghazal_id=ghazal.id)
+        view = models.GhazalView(user_id=current_user.id, ghazal_id=ghazal.id,
+                                 last_viewed_at=now)
         db.add(view)
     db.commit()
     touch_activity(db, current_user.id)
@@ -294,6 +312,126 @@ def get_ghazal_history(
         }
         for view, ghazal in views
     ]
+
+
+def _iso(dt):
+    return dt.isoformat() if dt else None
+
+
+@router.get("/history/summary")
+def history_summary(
+    sort: str = Query("new", pattern="^(new|views)$"),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """خلاصهٔ تاریخچهٔ خواندن برای صفحهٔ کلی (جدیدترین یا پربازدیدترین)."""
+    rows = (
+        db.query(
+            models.GhazalVisit.ghazal_id,
+            func.count(models.GhazalVisit.id),
+            func.min(models.GhazalVisit.visited_at),
+            func.max(models.GhazalVisit.visited_at),
+        )
+        .filter(models.GhazalVisit.user_id == current_user.id)
+        .group_by(models.GhazalVisit.ghazal_id)
+        .all()
+    )
+    by_id = {
+        gid: {"count": cnt, "first": first, "last": last}
+        for gid, cnt, first, last in rows
+    }
+
+    # سازگاری با بازدیدهای قدیمی که فقط aggregate دارند
+    legacy = (
+        db.query(models.GhazalView)
+        .filter(models.GhazalView.user_id == current_user.id)
+        .all()
+    )
+    for v in legacy:
+        if v.ghazal_id in by_id:
+            continue
+        by_id[v.ghazal_id] = {
+            "count": v.view_count or 1,
+            "first": v.last_viewed_at,
+            "last": v.last_viewed_at,
+        }
+
+    if not by_id:
+        return {"items": [], "total_ghazals": 0, "total_visits": 0}
+
+    ghazals = {
+        g.id: g
+        for g in db.query(models.Ghazal).filter(models.Ghazal.id.in_(list(by_id))).all()
+    }
+    items = []
+    for gid, agg in by_id.items():
+        g = ghazals.get(gid)
+        if not g:
+            continue
+        first_couplet = g.couplets[0] if g.couplets else []
+        items.append({
+            "ghazal_number": g.number,
+            "ghazal_title": g.title,
+            "first_couplet": first_couplet,
+            "view_count": agg["count"],
+            "first_visited_at": _iso(agg["first"]),
+            "last_visited_at": _iso(agg["last"]),
+        })
+
+    if sort == "views":
+        items.sort(key=lambda x: (x["view_count"], x["last_visited_at"] or ""), reverse=True)
+    else:
+        items.sort(key=lambda x: x["last_visited_at"] or "", reverse=True)
+
+    return {
+        "items": items,
+        "total_ghazals": len(items),
+        "total_visits": sum(x["view_count"] for x in items),
+    }
+
+
+@router.get("/history/ghazal/{number}/visits")
+def get_ghazal_visits(
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """همهٔ بازدیدهای یک غزل با تاریخ و ساعت."""
+    ghazal = db.query(models.Ghazal).filter(models.Ghazal.number == number).first()
+    if not ghazal:
+        raise HTTPException(status_code=404, detail="Ghazal not found")
+
+    visits = [
+        r.visited_at
+        for r in db.query(models.GhazalVisit)
+        .filter(
+            models.GhazalVisit.user_id == current_user.id,
+            models.GhazalVisit.ghazal_id == ghazal.id,
+        )
+        .order_by(models.GhazalVisit.visited_at.desc())
+        .all()
+    ]
+    if not visits:
+        view = (
+            db.query(models.GhazalView)
+            .filter(
+                models.GhazalView.user_id == current_user.id,
+                models.GhazalView.ghazal_id == ghazal.id,
+            )
+            .first()
+        )
+        if view:
+            visits = [view.last_viewed_at] * max(1, int(view.view_count or 1))
+    first = min(visits) if visits else None
+    last = max(visits) if visits else None
+    return {
+        "ghazal_number": ghazal.number,
+        "ghazal_title": ghazal.title,
+        "count": len(visits),
+        "first_visited_at": _iso(first),
+        "last_visited_at": _iso(last),
+        "visits": [_iso(v) for v in visits],
+    }
 
 
 # --- Profile / Soluk Routes ---

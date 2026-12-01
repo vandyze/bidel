@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 import models
 import neighbors_index
+import recitation
 import soluk
 from auth import hash_password, verify_password, create_access_token, decode_access_token
 from neighbors_index import cached_live_neighbors, matched_bayts
@@ -81,6 +82,72 @@ def get_terjee(number: int, db: Session = Depends(get_db)):
     return {"number": band.number, "couplets": band.couplets}
 
 
+@router.get("/poems/ghazal/{number}/recitation")
+def get_ghazal_recitation(
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """زمان‌بندی و URL امضاشدهٔ روخوانی؛ فقط برای کاربران واردشده."""
+    audio = (
+        db.query(models.GhazalAudio)
+        .filter(models.GhazalAudio.ghazal_number == number)
+        .first()
+    )
+    if not audio:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="روخوانی این غزل موجود نیست")
+    return {
+        "number": number,
+        "audio": recitation.signed_audio_url(number),
+        "duration": audio.duration,
+        "beyts": audio.beyts,
+    }
+
+
+@router.get("/recitation/{filename}")
+def serve_recitation(filename: str, request: Request, e: str = Query(""), s: str = Query("")):
+    """سرو فایل صوتی با URL امضاشده + پشتیبانی Range برای seek."""
+    if not recitation.verify_audio_request(filename, e, s):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="لینک صدا معتبر یا منقضی است")
+    path = recitation.RECITATION_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="فایل صدا یافت نشد")
+
+    file_size = path.stat().st_size
+    range_header = request.headers.get("range")
+    base_headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600",
+    }
+
+    if range_header:
+        m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else file_size - 1
+            else:
+                suffix = int(m.group(2))
+                start = max(0, file_size - suffix)
+                end = file_size - 1
+            end = min(end, file_size - 1)
+            if start > end or start >= file_size:
+                return Response(
+                    status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                    headers={"Content-Range": f"bytes */{file_size}"},
+                )
+            length = end - start + 1
+            with open(path, "rb") as f:
+                f.seek(start)
+                data = f.read(length)
+            base_headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            base_headers["Content-Length"] = str(length)
+            return Response(content=data, status_code=206, media_type="audio/ogg", headers=base_headers)
+
+    base_headers["Content-Length"] = str(file_size)
+    return Response(content=path.read_bytes(), media_type="audio/ogg", headers=base_headers)
+
+
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -135,6 +202,43 @@ def _all_terjees(db):
         for t in db.query(models.Terjee).order_by(models.Terjee.number).all()])
 
 
+_KHANESH_CACHE = {"t": 0.0, "rows": []}
+_KHANESH_CACHE_TTL = 300
+
+
+def invalidate_khanesh_cache():
+    """کش متن خالص خوانش‌ها را باطل می‌کند (بعد از ساخت/ویرایش/حذف خوانش)."""
+    _KHANESH_CACHE["t"] = 0.0
+    _KHANESH_CACHE["rows"] = []
+
+
+def _khanesh_search_rows(db):
+    """متن خالص خوانش‌ها یک‌بار محاسبه و کش می‌شود تا هر جست‌وجو HTML همهٔ مقالات را دوباره پاک نکند."""
+    now = time.time()
+    if _KHANESH_CACHE["rows"] and now - _KHANESH_CACHE["t"] < _KHANESH_CACHE_TTL:
+        return _KHANESH_CACHE["rows"]
+    items = (
+        db.query(models.Khanesh)
+        .order_by(models.Khanesh.published_at.desc().nullslast(), models.Khanesh.created_at.desc())
+        .all()
+    )
+    rows = [
+        {
+            "slug": k.slug,
+            "title": k.title or "",
+            "terjee_number": k.terjee_number,
+            "instructor": k.instructor,
+            "tags": k.tags or [],
+            "plain": _plain_text(k.content),
+            "published_at": k.published_at.isoformat() if k.published_at else None,
+        }
+        for k in items
+    ]
+    _KHANESH_CACHE["t"] = now
+    _KHANESH_CACHE["rows"] = rows
+    return rows
+
+
 @router.get("/poems/search")
 def search_poems(
     q: str = Query(..., min_length=2),
@@ -175,16 +279,11 @@ def search_poems(
                     "matches": matched,
                 })
     elif type == "kh":
-        # خوانش‌ها: عنوان، برچسب‌ها و متن مقاله. محتوا HTML است، پس روی متن خالص جست‌وجو می‌شود.
-        items = (
-            db.query(models.Khanesh)
-            .order_by(models.Khanesh.published_at.desc().nullslast(), models.Khanesh.created_at.desc())
-            .all()
-        )
-        for k in items:
-            plain = _plain_text(k.content)
-            title = k.title or ""
-            tags = k.tags or []
+        # خوانش‌ها: عنوان، برچسب‌ها و متن خالص (کش‌شده) جست‌وجو می‌شود.
+        for k in _khanesh_search_rows(db):
+            plain = k["plain"]
+            title = k["title"]
+            tags = k["tags"]
             idx = plain.find(q)
             in_title = q in title
             in_tags = any(q in str(t) for t in tags)
@@ -196,14 +295,14 @@ def search_poems(
                 snippet = plain[:90] + ("…" if len(plain) > 90 else "")
             results.append({
                 "type": "kh",
-                "slug": k.slug,
+                "slug": k["slug"],
                 "title": title,
-                "terjee_number": k.terjee_number,
-                "instructor": k.instructor,
+                "terjee_number": k["terjee_number"],
+                "instructor": k["instructor"],
                 "tags": tags,
                 "snippet": snippet,
                 "count": plain.count(q),
-                "published_at": k.published_at.isoformat() if k.published_at else None,
+                "published_at": k["published_at"],
             })
     else:
         sections = db.query(models.Zand).filter(models.Zand.content.isnot(None)).all()

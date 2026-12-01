@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import hashlib
+import hmac
 import html as html_lib
 import os
 import random
@@ -10,11 +13,11 @@ import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -22,7 +25,8 @@ from sqlalchemy.orm import Session
 import models
 import neighbors_index
 import soluk
-from auth import hash_password, verify_password, create_access_token, decode_access_token, generate_public_id
+import telegram_oidc
+from auth import SECRET_KEY, hash_password, verify_password, create_access_token, decode_access_token, generate_public_id
 from neighbors_index import cached_live_neighbors, matched_bayts
 from sanitize import sanitize_html
 from timeutil import utcnow
@@ -58,9 +62,15 @@ async def notify_telegram(msg: str):
 # ── کاوه‌نگار SMS ──
 SMS_IR_API_KEY = os.getenv("SMS_IR_API_KEY", "")
 SMS_IR_TEMPLATE_ID = int(os.getenv("SMS_IR_TEMPLATE_ID", "0"))
+# در محیط لوکال (backend/.env) کد ثابت است و پیامک ارسال نمی‌شود؛ در پروداکشن متغیر تنظیم نمی‌شود.
+OTP_FIXED_CODE = os.getenv("OTP_FIXED_CODE", "").strip()
 
 async def send_sms_otp(phone: str, code: str):
     import sys
+    if OTP_FIXED_CODE:
+        print(f"[OTP-DEV] {phone} → {code}", flush=True)
+        sys.stdout.flush()
+        return
     if not SMS_IR_API_KEY:
         print(f"[OTP] {phone} → {code}", flush=True)
         sys.stdout.flush()
@@ -124,12 +134,16 @@ class UpdateMeRequest(BaseModel):
     password: Optional[str] = None
     current_password: Optional[str] = None
 
+class TelegramExchangeInput(BaseModel):
+    code: str
+
 class UserResponse(BaseModel):
     id: str
     username: str
     email: str
     name: Optional[str] = None
     phone: Optional[str] = None
+    password_set: bool = True
     created_at: str
     access_token: Optional[str] = None  # فقط بعد از تغییر رمز پر می‌شود
 
@@ -149,14 +163,15 @@ async def send_otp(data: SendOTPInput, db: Session = Depends(get_db)):
     if not validate_phone(data.phone):
         raise HTTPException(status_code=400, detail="شماره تلفن معتبر نیست")
 
-    # بررسی rate limit: حداکثر ۵ بار در ۱۰ دقیقه
-    ten_min_ago = utcnow() - timedelta(minutes=10)
-    recent_count = db.query(models.OTPCode).filter(
-        models.OTPCode.phone == data.phone,
-        models.OTPCode.created_at > ten_min_ago
-    ).count()
-    if recent_count >= 5:
-        raise HTTPException(status_code=429, detail="تعداد درخواست‌های OTP بیش از حد مجاز است")
+    # بررسی rate limit: حداکثر ۵ بار در ۱۰ دقیقه (در حالت لوکال با کد ثابت غیرفعال است)
+    if not OTP_FIXED_CODE:
+        ten_min_ago = utcnow() - timedelta(minutes=10)
+        recent_count = db.query(models.OTPCode).filter(
+            models.OTPCode.phone == data.phone,
+            models.OTPCode.created_at > ten_min_ago
+        ).count()
+        if recent_count >= 5:
+            raise HTTPException(status_code=429, detail="تعداد درخواست‌های OTP بیش از حد مجاز است")
 
     # بررسی شرایط خاص purpose
     if data.purpose == "register":
@@ -172,7 +187,7 @@ async def send_otp(data: SendOTPInput, db: Session = Depends(get_db)):
         models.OTPCode.created_at < utcnow() - timedelta(days=1)
     ).delete(synchronize_session=False)
 
-    code = gen_otp()
+    code = OTP_FIXED_CODE or gen_otp()
     expires = utcnow() + timedelta(minutes=2)
     otp = models.OTPCode(phone=data.phone, code=code, purpose=data.purpose, expires_at=expires)
     db.add(otp)
@@ -340,6 +355,335 @@ def login_otp(data: VerifyOTPInput, db: Session = Depends(get_db)):
     return {"access_token": token, "token_type": "bearer"}
 
 
+# --- Telegram OIDC (login / signup) ---
+
+_OIDC_STATE_COOKIE = "bidel_oidc_state"
+_OIDC_NEXT_COOKIE = "bidel_oidc_next"
+_TG_START = {}
+_TG_START_MAX = 20
+_TG_START_WINDOW = 3600
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _tg_start_limited(ip: str) -> bool:
+    now = time.time()
+    hits = [t for t in _TG_START.get(ip, []) if now - t < _TG_START_WINDOW]
+    _TG_START[ip] = hits
+    if len(hits) >= _TG_START_MAX:
+        return True
+    hits.append(now)
+    return False
+
+
+def _is_https(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+    return proto == "https" or request.url.scheme == "https"
+
+
+def _safe_next_url(raw: str) -> str | None:
+    """فقط بازگشت به همان دامنه یا میزبان‌های لوکال/شبکهٔ داخلی مجاز است."""
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    host = parsed.hostname
+    app_host = (urlparse(telegram_oidc.app_url()).hostname or "").lower()
+    if app_host and host.lower() == app_host:
+        return raw
+    if host in ("localhost", "127.0.0.1"):
+        return raw
+    if re.match(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)", host):
+        return raw
+    return None
+
+
+def _sign_next(value: str) -> str:
+    b = base64.urlsafe_b64encode(value.encode("utf-8")).decode("ascii")
+    sig = hmac.new(SECRET_KEY.encode("utf-8"), b.encode("ascii"), hashlib.sha256).hexdigest()
+    return b + "." + sig
+
+
+def _verify_next(token: str | None) -> str | None:
+    if not token or "." not in token:
+        return None
+    b, sig = token.rsplit(".", 1)
+    expected = hmac.new(SECRET_KEY.encode("utf-8"), b.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, sig):
+        return None
+    try:
+        return base64.urlsafe_b64decode(b.encode("ascii")).decode("utf-8")
+    except Exception:
+        return None
+
+
+def _redirect_base(request: Request | None) -> str:
+    if request is not None:
+        nxt = _verify_next(request.cookies.get(_OIDC_NEXT_COOKIE))
+        if nxt and _safe_next_url(nxt):
+            return nxt.rstrip("/")
+    return telegram_oidc.app_url()
+
+
+def _app_redirect(fragment: str, request: Request | None = None) -> RedirectResponse:
+    base = (_redirect_base(request) or "").split("#")[0]
+    if not base:
+        target = "/#" + fragment
+    else:
+        parsed = urlparse(base)
+        is_root = parsed.path in ("", "/")
+        target = base.rstrip("/") + ("/" if is_root else "") + "#" + fragment
+    return RedirectResponse(target, status_code=status.HTTP_302_FOUND)
+
+
+def _unique_username(db: Session, claims: dict) -> str:
+    base = re.sub(r"[^A-Za-z0-9_.-]", "", claims.get("username") or "")
+    if len(base) < 3:
+        base = f"tg_{claims['telegram_id']}"
+    base = base[:24]
+    candidate = base
+    i = 1
+    while db.query(models.User).filter(models.User.username == candidate).first():
+        i += 1
+        suffix = f"_{i}"
+        candidate = base[: 30 - len(suffix)] + suffix
+    return candidate
+
+
+def _link_telegram(db: Session, user: models.User, claims: dict):
+    account = (
+        db.query(models.TelegramAccount)
+        .filter(models.TelegramAccount.user_id == user.id)
+        .first()
+    )
+    if account:
+        account.telegram_id = claims["telegram_id"]
+        account.sub = claims.get("sub")
+        account.username = claims.get("username")
+        account.phone = claims.get("phone")
+        account.updated_at = utcnow()
+    else:
+        db.add(models.TelegramAccount(
+            user_id=user.id,
+            telegram_id=claims["telegram_id"],
+            sub=claims.get("sub"),
+            username=claims.get("username"),
+            phone=claims.get("phone"),
+        ))
+
+
+def _resolve_telegram_user(db: Session, claims: dict, purpose: str) -> models.User:
+    phone = claims["phone"]
+    account = (
+        db.query(models.TelegramAccount)
+        .filter(models.TelegramAccount.telegram_id == claims["telegram_id"])
+        .first()
+    )
+    if account:
+        user = db.query(models.User).filter(models.User.id == account.user_id).first()
+        if not user:
+            raise ValueError("no_account")
+        owner = (
+            db.query(models.User)
+            .filter(models.User.phone == phone, models.User.id != user.id)
+            .first()
+        )
+        if owner:
+            raise ValueError("phone_conflict")
+        if user.phone != phone:
+            user.phone = phone
+        _link_telegram(db, user, claims)
+        db.flush()
+        return user
+
+    user = db.query(models.User).filter(models.User.phone == phone).first()
+    if user:
+        _link_telegram(db, user, claims)
+        db.flush()
+        return user
+
+    if purpose != "signup":
+        raise ValueError("no_account")
+
+    username = _unique_username(db, claims)
+    email = f"tg{claims['telegram_id']}@telegram.local"
+    if db.query(models.User).filter(models.User.email == email).first():
+        email = f"tg{claims['telegram_id']}.{secrets.token_hex(3)}@telegram.local"
+    user = models.User(
+        username=username,
+        email=email,
+        hashed_password=hash_password(secrets.token_urlsafe(32)),
+        name=claims.get("name"),
+        phone=phone,
+        public_id=generate_public_id(),
+        password_set=False,
+    )
+    db.add(user)
+    db.flush()
+    _link_telegram(db, user, claims)
+    db.flush()
+    return user
+
+
+@router.get("/auth/telegram/start")
+def telegram_start(
+    request: Request,
+    purpose: str = Query("login"),
+    next: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    purpose = purpose if purpose in ("login", "signup") else "login"
+    if not telegram_oidc.is_configured():
+        return _app_redirect("tg_error=telegram_unavailable", request)
+    ip = _client_ip(request)
+    if _tg_start_limited(ip):
+        return _app_redirect("tg_error=rate_limited", request)
+
+    state = telegram_oidc.random_token()
+    nonce = telegram_oidc.random_token()
+    verifier, challenge = telegram_oidc.create_pkce()
+    db.add(models.TelegramLoginRequest(
+        state=state,
+        verifier=verifier,
+        nonce=nonce,
+        purpose=purpose,
+        ip=ip,
+        user_agent=request.headers.get("user-agent"),
+        expires_at=utcnow() + timedelta(minutes=10),
+    ))
+    # پاک‌سازی درخواست‌های کهنه
+    db.query(models.TelegramLoginRequest).filter(
+        models.TelegramLoginRequest.expires_at < utcnow() - timedelta(hours=24)
+    ).delete(synchronize_session=False)
+    db.commit()
+
+    if telegram_oidc.is_mock():
+        sep = "&" if "?" in telegram_oidc.redirect_uri() else "?"
+        target = (
+            f"{telegram_oidc.redirect_uri()}{sep}state={state}&mock=1"
+            f"&mock_phone={request.query_params.get('mock_phone', '09120000000')}"
+        )
+        resp = RedirectResponse(target, status_code=status.HTTP_302_FOUND)
+    else:
+        ua = request.headers.get("user-agent", "").lower()
+        force_web = not any(x in ua for x in ("android", "iphone", "ipad", "mobile"))
+        url = telegram_oidc.build_authorize_url(state, nonce, challenge, force_web=force_web)
+        resp = RedirectResponse(url, status_code=status.HTTP_302_FOUND)
+
+    resp.set_cookie(
+        _OIDC_STATE_COOKIE, state, max_age=600, httponly=True,
+        samesite="lax", secure=_is_https(request), path="/",
+    )
+    safe_next = _safe_next_url(next)
+    if safe_next:
+        resp.set_cookie(
+            _OIDC_NEXT_COOKIE, _sign_next(safe_next), max_age=600, httponly=True,
+            samesite="lax", secure=_is_https(request), path="/",
+        )
+    else:
+        resp.delete_cookie(_OIDC_NEXT_COOKIE, path="/")
+    return resp
+
+
+@router.get("/auth/telegram/callback")
+async def telegram_callback(
+    request: Request,
+    state: str = Query(""),
+    code: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    cookie_state = request.cookies.get(_OIDC_STATE_COOKIE)
+    if not state or not cookie_state or state != cookie_state:
+        return _app_redirect("tg_error=invalid_state", request)
+
+    login_request = (
+        db.query(models.TelegramLoginRequest)
+        .filter(
+            models.TelegramLoginRequest.state == state,
+            models.TelegramLoginRequest.consumed_at.is_(None),
+            models.TelegramLoginRequest.expires_at > utcnow(),
+        )
+        .first()
+    )
+    if not login_request:
+        return _app_redirect("tg_error=expired_state", request)
+
+    try:
+        if telegram_oidc.is_mock() and request.query_params.get("mock") == "1":
+            claims = telegram_oidc.mock_claims(
+                request.query_params.get("mock_phone"),
+                request.query_params.get("mock_name"),
+                request.query_params.get("mock_id"),
+            )
+        else:
+            if request.query_params.get("error") or not code:
+                return _app_redirect("tg_error=telegram_denied", request)
+            claims = await telegram_oidc.exchange_code_for_claims(
+                code, login_request.verifier, login_request.nonce
+            )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[telegram] callback failed: {exc}", flush=True)
+        return _app_redirect("tg_error=telegram_failed", request)
+
+    if not claims:
+        return _app_redirect("tg_error=missing_phone", request)
+
+    login_request.consumed_at = utcnow()
+    try:
+        user = _resolve_telegram_user(db, claims, login_request.purpose)
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        return _app_redirect(f"tg_error={exc}", request)
+    except IntegrityError:
+        db.rollback()
+        return _app_redirect("tg_error=conflict", request)
+
+    login_code = telegram_oidc.random_token(24)
+    db.add(models.TelegramLoginCode(
+        code=login_code,
+        user_id=user.id,
+        expires_at=utcnow() + timedelta(minutes=2),
+    ))
+    db.commit()
+
+    await notify_telegram(
+        f"ورود با تلگرام: {user.username}" + (f" | {user.phone}" if user.phone else "")
+    )
+
+    resp = _app_redirect(f"tg_code={login_code}", request)
+    resp.delete_cookie(_OIDC_STATE_COOKIE, path="/")
+    resp.delete_cookie(_OIDC_NEXT_COOKIE, path="/")
+    return resp
+
+
+@router.post("/auth/telegram/exchange")
+def telegram_exchange(data: TelegramExchangeInput, db: Session = Depends(get_db)):
+    row = (
+        db.query(models.TelegramLoginCode)
+        .filter(
+            models.TelegramLoginCode.code == data.code,
+            models.TelegramLoginCode.used_at.is_(None),
+            models.TelegramLoginCode.expires_at > utcnow(),
+        )
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=400, detail="کد ورود معتبر یا منقضی است")
+    user = db.query(models.User).filter(models.User.id == row.user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="کاربر پیدا نشد")
+    row.used_at = utcnow()
+    db.commit()
+    return {"access_token": user_token(user), "token_type": "bearer"}
+
+
 @router.get("/auth/me", response_model=UserResponse)
 def me(current_user: models.User = Depends(get_current_user)):
     return UserResponse(
@@ -348,6 +692,7 @@ def me(current_user: models.User = Depends(get_current_user)):
         email=current_user.email,
         name=current_user.name,
         phone=current_user.phone,
+        password_set=bool(getattr(current_user, "password_set", True)),
         created_at=current_user.created_at.isoformat(),
     )
 
@@ -370,11 +715,14 @@ def update_me(
         current_user.email = body.email
 
     if body.password:
-        if not body.current_password or not verify_password(body.current_password, current_user.hashed_password):
-            raise HTTPException(status_code=400, detail="رمز عبور فعلی اشتباه است")
+        # کاربرانی که با تلگرام ساخته شده‌اند رمز واقعی ندارند و اولین رمز را بدون رمز فعلی می‌گذارند.
+        if getattr(current_user, "password_set", True):
+            if not body.current_password or not verify_password(body.current_password, current_user.hashed_password):
+                raise HTTPException(status_code=400, detail="رمز عبور فعلی اشتباه است")
         if len(body.password) < 6:
             raise HTTPException(status_code=400, detail="رمز عبور حداقل ۶ کاراکتر")
         current_user.hashed_password = hash_password(body.password)
+        current_user.password_set = True
         current_user.token_version = int(current_user.token_version or 0) + 1
         password_changed = True
 
@@ -386,6 +734,7 @@ def update_me(
         email=current_user.email,
         name=current_user.name,
         phone=current_user.phone,
+        password_set=bool(getattr(current_user, "password_set", True)),
         created_at=current_user.created_at.isoformat(),
         access_token=user_token(current_user) if password_changed else None,
     )

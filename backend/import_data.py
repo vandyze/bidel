@@ -6,6 +6,7 @@ from pathlib import Path
 from database import SessionLocal, engine
 import models
 from chahar_md import parse_book
+from import_recitation import import_recitation
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 GHAZALS_PATH = DATA_DIR / "ghazals.json"
@@ -113,6 +114,7 @@ if __name__ == "__main__":
         import_terjee(db)
         import_zand(db)
         import_chahar(db)
+        import_recitation(db)
         print("Done.")
     except Exception as e:
         db.rollback()

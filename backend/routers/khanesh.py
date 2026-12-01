@@ -35,6 +35,16 @@ from deps import (
 
 router = APIRouter()
 
+
+def _invalidate_search_cache():
+    """کش جست‌وجوی متن خوانش‌ها را بعد از تغییر محتوا باطل می‌کند."""
+    try:
+        from routers import poems
+        poems.invalidate_khanesh_cache()
+    except Exception:
+        pass
+
+
 # ─── KHANESH ───────────────────────────────────────────────────────────
 
 class KhaneshCreate(BaseModel):
@@ -122,6 +132,7 @@ def create_khanesh(
     db.add(k)
     db.commit()
     db.refresh(k)
+    _invalidate_search_cache()
     return {"status": "ok", "id": k.id, "slug": k.slug}
 
 @router.put("/khanesh/{slug}")
@@ -144,6 +155,7 @@ def update_khanesh(
     if data.published_at:
         k.published_at = data.published_at
     db.commit()
+    _invalidate_search_cache()
     return {"status": "ok"}
 
 @router.delete("/khanesh/{slug}")
@@ -157,4 +169,5 @@ def delete_khanesh(
         raise HTTPException(status_code=404, detail="not found")
     db.delete(k)
     db.commit()
+    _invalidate_search_cache()
     return {"status": "ok"}

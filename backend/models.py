@@ -18,6 +18,8 @@ class User(Base):
     name = Column(String, nullable=True)
     phone = Column(String, unique=True, nullable=True, index=True)
     token_version = Column(Integer, nullable=False, default=0, server_default="0")
+    # کاربرانی که با تلگرام ساخته می‌شوند رمز واقعی ندارند؛ این پرچم اجازهٔ تعیین اولین رمز را می‌دهد.
+    password_set = Column(Boolean, nullable=False, default=True, server_default="true")
     created_at = Column(DateTime, default=utcnow)
 
     bookmarks = relationship("Bookmark", back_populates="user", cascade="all, delete-orphan")
@@ -227,3 +229,82 @@ class UserActivity(Base):
     created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User")
+
+
+class GhazalAudio(Base):
+    """زمان‌بندی روخوانی هر غزل (فایل صوتی جدا از دیتابیس سرو می‌شود)."""
+    __tablename__ = "ghazal_audio"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ghazal_number = Column(Integer, ForeignKey("ghazals.number"), unique=True, nullable=False, index=True)
+    duration = Column(Float, nullable=False)
+    beyts = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class GhazalVisit(Base):
+    """هر بازدید غزل به‌صورت یک رویداد جدا برای صفحهٔ تاریخچه."""
+    __tablename__ = "ghazal_visits"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    ghazal_id = Column(Integer, ForeignKey("ghazals.id"), nullable=False, index=True)
+    visited_at = Column(DateTime, default=utcnow, index=True)
+
+
+class ContactMessage(Base):
+    __tablename__ = "contact_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    name = Column(String, nullable=True)
+    contact = Column(String, nullable=True)
+    subject = Column(String, nullable=False)
+    message = Column(Text, nullable=False)
+    poem_type = Column(String, nullable=True)
+    poem_id = Column(Integer, nullable=True)
+    couplet_index = Column(Integer, nullable=True)
+    status = Column(String, nullable=False, default="new", server_default="new")
+    created_at = Column(DateTime, default=utcnow, index=True)
+
+
+class TelegramLoginRequest(Base):
+    """درخواست ورود/ثبت‌نام با OIDC تلگرام (state/verifier/nonce)."""
+    __tablename__ = "telegram_login_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    state = Column(String, unique=True, nullable=False, index=True)
+    verifier = Column(String, nullable=False)
+    nonce = Column(String, nullable=False)
+    purpose = Column(String, nullable=False)  # login | signup
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    ip = Column(String, nullable=True)
+    user_agent = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    consumed_at = Column(DateTime, nullable=True)
+
+
+class TelegramLoginCode(Base):
+    """کد یک‌بارمصرف برای تحویل توکنِ نشست به SPA پس از بازگشت از تلگرام."""
+    __tablename__ = "telegram_login_codes"
+
+    code = Column(String, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
+
+class TelegramAccount(Base):
+    """اتصال حساب تلگرام به کاربر. شمارهٔ تأییدشدهٔ تلگرام هویت اصلی است."""
+    __tablename__ = "telegram_accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False, index=True)
+    telegram_id = Column(String, unique=True, nullable=False, index=True)
+    sub = Column(String, nullable=True)
+    username = Column(String, nullable=True)
+    phone = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow)

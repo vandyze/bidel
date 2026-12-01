@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bidel-v20261120_024755';
+const CACHE_NAME = 'bidel-v20261202_013350';
 const INDEX_CACHE = 'bidel-index';   // نسخهٔ آفلاین index.html (فقط وقتی شبکه نیست استفاده می‌شود)
 const DATA_CACHE = 'bidel-data';     // پاسخ‌های شعر که کاربر دیده (برای خواندن آفلاین)
 const DATA_MAX = 400;
@@ -74,6 +74,9 @@ self.addEventListener('fetch', e => {
 
   // بقیهٔ API: بدون دخالت
   if (url.pathname.startsWith('/api/')) return;
+
+  // فایل‌های صوتی روخوانی را در Cache Storage ذخیره نکن (حجم زیاد و Range)
+  if (url.pathname.startsWith('/recitation/')) return;
 
   // فونت‌ها و آیکون‌ها: کش اول
   e.respondWith(
