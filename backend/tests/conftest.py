@@ -5,6 +5,7 @@ import tempfile
 _tmp = tempfile.mkdtemp()
 os.environ["SECRET_KEY"] = "test-secret-key-0123456789abcdef"
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+os.environ["SLACK_CONTACT_WEBHOOK_URL"] = ""
 os.chdir(_tmp)  # main.py می‌سازد: media/ در cwd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 

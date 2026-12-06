@@ -242,7 +242,7 @@ def _khanesh_search_rows(db):
 @router.get("/poems/search")
 def search_poems(
     q: str = Query(..., min_length=2),
-    type: str = Query("g", pattern="^(g|t|z|kh)$"),
+    type: str = Query("g", pattern="^(g|t|z|kh|c)$"),
     db: Session = Depends(get_db),
 ):
     results = []
@@ -303,6 +303,34 @@ def search_poems(
                 "snippet": snippet,
                 "count": plain.count(q),
                 "published_at": k["published_at"],
+            })
+    elif type == "c":
+        # چهار عنصر: عنوان، بخش و متن خالص جست‌وجو می‌شود.
+        sections = (
+            db.query(models.ChaharOnsor)
+            .filter(models.ChaharOnsor.content.isnot(None))
+            .order_by(models.ChaharOnsor.number)
+            .all()
+        )
+        for section in sections:
+            plain = _plain_text(section.content)
+            title = section.title or ""
+            part = section.part or ""
+            idx = plain.find(q)
+            in_meta = q in title or q in part
+            if idx == -1 and not in_meta:
+                continue
+            if idx != -1:
+                snippet = _snippet_around(plain, q, idx)
+            else:
+                snippet = plain[:90] + ("…" if len(plain) > 90 else "")
+            results.append({
+                "type": "c",
+                "number": section.number,
+                "title": title,
+                "part": part,
+                "snippet": snippet,
+                "count": plain.count(q) + title.count(q) + part.count(q),
             })
     else:
         sections = db.query(models.Zand).filter(models.Zand.content.isnot(None)).all()

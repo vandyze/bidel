@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bidel-v20261202_013350';
+const CACHE_NAME = 'bidel-v20261206_115026';
 const INDEX_CACHE = 'bidel-index';   // نسخهٔ آفلاین index.html (فقط وقتی شبکه نیست استفاده می‌شود)
 const DATA_CACHE = 'bidel-data';     // پاسخ‌های شعر که کاربر دیده (برای خواندن آفلاین)
 const DATA_MAX = 400;

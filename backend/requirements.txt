@@ -6,6 +6,7 @@ bcrypt==3.2.2
 certifi==2026.5.20
 cffi==2.0.0
 click==8.4.0
+cryptography==50.0.2
 fastapi==0.136.1
 greenlet==3.5.0
 h11==0.16.0

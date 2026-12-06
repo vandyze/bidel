@@ -1,10 +1,11 @@
 """فرم تماس با ما — ذخیره در دیتابیس و ارسال به Slack."""
+import asyncio
 import os
 import time
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -54,22 +55,35 @@ def _rate_limited(ip: str) -> bool:
     return False
 
 
-async def notify_slack(text: str) -> None:
+async def notify_slack(text: str) -> bool:
     url = os.getenv("SLACK_CONTACT_WEBHOOK_URL", "").strip()
     if not url:
         print("[contact] SLACK_CONTACT_WEBHOOK_URL تنظیم نشده؛ پیام فقط ذخیره شد.", flush=True)
-        return
-    try:
-        async with httpx.AsyncClient(timeout=8) as client:
-            await client.post(url, json={"text": text})
-    except Exception as exc:  # noqa: BLE001
-        print(f"[contact] slack failed: {exc}", flush=True)
+        return False
+    attempts = 3
+    async with httpx.AsyncClient(timeout=8) as client:
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = await client.post(url, json={"text": text})
+                if resp.status_code >= 300:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                return True
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"[contact] slack failed (attempt {attempt}/{attempts}): "
+                    f"{type(exc).__name__}: {exc!r}",
+                    flush=True,
+                )
+                if attempt < attempts:
+                    await asyncio.sleep(2 * attempt)
+    return False
 
 
 @router.post("/contact")
 async def submit_contact(
     data: ContactInput,
     request: Request,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: models.User | None = Depends(get_current_user_optional),
 ):
@@ -116,7 +130,7 @@ async def submit_contact(
         + ref
         + f"\n\n{message}"
     )
-    await notify_slack(slack_text)
+    background.add_task(notify_slack, slack_text)
 
     return {"status": "ok", "id": item.id}
 

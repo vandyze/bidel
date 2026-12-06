@@ -7,7 +7,7 @@
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icons/icon-192.png">
 <meta name="theme-color" content="#4a5e3a">
-<meta name="deploy-version" content="20261202_013350">
+<meta name="deploy-version" content="20261206_115026">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -1394,6 +1394,7 @@ svg.graph{display:block;width:100%;height:auto;overflow:visible;touch-action:man
 .vfm-body{flex:1;display:flex;flex-direction:column;justify-content:center;padding:0 20px;min-height:0;overflow:hidden}
 .vfm-m{font-size:22px;line-height:2.05;color:var(--tx);font-weight:500}
 .vfm-m2{font-size:22px;line-height:2.05;color:var(--tx2);text-align:left;font-weight:400;margin-top:6px}
+.vfm-m,.vfm-m2{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .vfm-body.sm .vfm-m,.vfm-body.sm .vfm-m2{text-align:center;text-wrap:balance;max-width:29ch;margin-inline:auto}
 .vfm-body.sm .vfm-m2{margin-top:14px}
 .vfm-rule{height:1px;background:linear-gradient(90deg,transparent,var(--br),transparent);margin:22px 0}
@@ -2806,7 +2807,7 @@ async function _maybeRefreshSession(token) {
 }
 async function _loadUser() {
   const token = getToken();
-  if (!token) return;
+  if (!token) { await loadUserData(); return; }
   try {
     const resp = await fetch(API_URL + '/auth/me', { headers: { 'Authorization': 'Bearer ' + token } });
     if (resp.ok) {
@@ -2897,7 +2898,7 @@ async function loadUserData(){
     const key=bkey(b.poem_type,b.poem_id,b.couplet_index);
     const poem=_poemCache[b.poem_type+'_'+b.poem_id];
     const c=poem?(poem.couplets[b.couplet_index]||['','']):['',''];
-    const ti2=b.poem_type==='g'?(poem?.title||''):'بند '+b.poem_id;
+    const ti2=b.poem_type==='g'?(poem?.title||''):'بند '+toFa(b.poem_id);
     _bms[key]={tp:b.poem_type,id:b.poem_id,ci:b.couplet_index,ti2,c};
   }
   _nts={};
@@ -3558,11 +3559,10 @@ function mkCp(m1,m2,key,isBm,note,type,kw,ci,pjList){
   const IC_COPY='<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>';
   const IC_SHARE='<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>';
   const IC_MORE='<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
-  const longVerse = Math.max((m1||'').length,(m2||'').length) > 34;
   let h='<div class="cp'+cls+'" data-key="'+key+'" id="cp-'+key+'">';
   if(ci!=null) h+='<span class="cn">'+toFa(ci+1)+'</span>';
   if(pjList && pjList.length) h+='<button class="pj-mk" data-pjmk="'+key+'" aria-label="پژواک‌های این بیت">'+IC_PJ_ECHO+(pjList.length>1?'<b>'+toFa(pjList.length)+'</b>':'')+'</button>';
-  h+='<div class="cpb'+(longVerse?' long':'')+'"><div class="ms">'+hl(m1,kw)+'</div>';
+  h+='<div class="cpb"><div class="ms">'+hl(m1,kw)+'</div>';
   if(m2) h+='<div class="ms s2">'+hl(m2,kw)+'</div>';
   h+='</div>';
   if(note) h+='<div class="nd" data-action="note" data-key="'+key+'">'+IC_NOTE+'<span>'+note+'</span></div>';
@@ -3575,6 +3575,34 @@ function mkCp(m1,m2,key,isBm,note,type,kw,ci,pjList){
   else h+='<button data-action="copy">'+IC_COPY+'<span class="cal">رونوشت</span></button>';
   h+='</div></div></div>';
   return h;
+}
+
+// الاین یک‌دستِ ابیات بر اساس عرض دستگاه: اگر بلندترین مصرع در عرض کارت جا نشود،
+// همهٔ ابیات وسط‌چین می‌شوند؛ وگرنه همه راست/چپ (حالت کلاسیک) می‌مانند.
+function applyPoemAlign(root){
+  const cps=root.querySelectorAll('.pm .cp .cpb');
+  if(!cps.length) return;
+  if(!cps[0].clientWidth) return;
+  // ابتدا حالت کلاسیک را برمی‌گردانیم تا شکستن واقعی خط با فونت فعلی سنجیده شود.
+  cps.forEach(el=>el.classList.remove('long'));
+  let wrapped=false;
+  root.querySelectorAll('.pm .cp .cpb .ms').forEach(el=>{
+    if(wrapped) return;
+    const cs=getComputedStyle(el);
+    const lh=parseFloat(cs.lineHeight);
+    const r=el.getBoundingClientRect();
+    // بیش از یک خط شد، یا یک واژه از عرض کارت بیرون زد
+    if((lh && r.height > lh*1.5) || el.scrollWidth > el.clientWidth+2) wrapped=true;
+  });
+  if(wrapped) cps.forEach(el=>el.classList.add('long'));
+}
+
+// پس از آماده‌شدن فونت‌ها دوباره بسنج؛ چون اندازه‌گیری با فونت جانشین ممکن است گمراه‌کننده باشد.
+function _poemAlignAfterFonts(){
+  if(!document.fonts || !document.fonts.ready) return;
+  document.fonts.ready.then(()=>{
+    if(curView==='gh'||curView==='tr') applyPoemAlign(ctEl);
+  }).catch(()=>{});
 }
 
 // ─── WORD LONG-PRESS SHEET (موبایل) ──────
@@ -3688,8 +3716,10 @@ function mkCp(m1,m2,key,isBm,note,type,kw,ci,pjList){
 
   function openSheet(hit, msEl){
     const cpEl=msEl.closest('.cp');
-    if(!cpEl) return;
-    const m1El=cpEl.querySelector('.ms'), m2El=cpEl.querySelector('.ms.s2');
+    const bodyEl=cpEl?null:msEl.closest('.vfm-body');
+    if(!cpEl && !bodyEl) return;
+    const m1El=cpEl?cpEl.querySelector('.ms'):bodyEl.querySelector('.vfm-m');
+    const m2El=cpEl?cpEl.querySelector('.ms.s2'):bodyEl.querySelector('.vfm-m2');
     const m1=m1El?m1El.textContent:'', m2=m2El?m2El.textContent:'';
     state={word:hit.word, m1, m2};
     document.getElementById('wls-word').textContent=hit.word;
@@ -3723,9 +3753,9 @@ function mkCp(m1,m2,key,isBm,note,type,kw,ci,pjList){
   function searchAbadis(word){
     window.open('https://abadis.ir/fatofa/'+encodeURIComponent(word)+'/', '_blank', 'noopener');
   }
-  ctEl.addEventListener('touchstart', e=>{
+  function onWlpStart(e){
     if(e.touches.length!==1) return;
-    const ms=e.target.closest('.cp .ms');
+    const ms=e.target.closest('.cp .ms, .vfm-m, .vfm-m2');
     if(!ms) return;
     const t=e.touches[0];
     startX=t.clientX; startY=t.clientY; moved=false;
@@ -3738,21 +3768,27 @@ function mkCp(m1,m2,key,isBm,note,type,kw,ci,pjList){
       active=true;
       openSheet(hit, ms);
     }, WLP_HOLD_MS);
-  }, {passive:true});
-
-  ctEl.addEventListener('touchmove', e=>{
+  }
+  function onWlpMove(e){
     if(!timer) return;
     const t=e.touches[0];
     if(Math.abs(t.clientX-startX)>WLP_MOVE_TOL || Math.abs(t.clientY-startY)>WLP_MOVE_TOL){
       moved=true; cancelTimer();
     }
-  }, {passive:true});
-
-  ctEl.addEventListener('touchend', e=>{
+  }
+  function onWlpEnd(e){
     cancelTimer();
     if(active){ active=false; e.preventDefault(); clearNativeSelection(); }
-  }, {passive:false});
-  ctEl.addEventListener('touchcancel', ()=>{ cancelTimer(); active=false; });
+  }
+  function bindWlp(root){
+    if(!root) return;
+    root.addEventListener('touchstart', onWlpStart, {passive:true});
+    root.addEventListener('touchmove', onWlpMove, {passive:true});
+    root.addEventListener('touchend', onWlpEnd, {passive:false});
+    root.addEventListener('touchcancel', ()=>{ cancelTimer(); active=false; });
+  }
+  bindWlp(ctEl);
+  bindWlp(document.getElementById('vfm-card'));
   ctEl.addEventListener('scroll', ()=>{
     cancelTimer();
     if(document.getElementById('word-sheet-bg').classList.contains('open')) closeSheet();
@@ -3900,6 +3936,8 @@ async function showG(n,kw){
   });
   h+='<div class="pf fa">'+toFa(p.couplets.length)+' بیت</div></div>';
   ctEl.innerHTML=h; ctEl.scrollTop=0;
+  applyPoemAlign(ctEl);
+  _poemAlignAfterFonts();
   gp.disabled=(n<=1); gn.disabled=(n>=TOT);
   recordAndShowView(n);
   const _vEl=document.getElementById('ghazal-view-info');
@@ -3982,6 +4020,8 @@ async function showT(n,kw){
   });
   h+='</div>';
   ctEl.innerHTML=h; ctEl.scrollTop=0;
+  applyPoemAlign(ctEl);
+  _poemAlignAfterFonts();
   tp2.disabled=(n<=1); tn2.disabled=(n>=TB);
   if(kw) setTimeout(()=>{const el=ctEl.querySelector('mark');if(el)el.scrollIntoView({behavior:'smooth',block:'center'})},100);
   // Preload khanesh list for related section
@@ -4225,7 +4265,7 @@ function showBm(){
         const tp=parts[0], id=parseInt(parts[1]), ci=parseInt(parts[2]);
         const [m1,m2]=getCouplet(tp,id,ci);
         const poem=_poemCache[tp+'_'+id];
-        const ti2=tp==='g'?(poem?.title||''):'بند '+id;
+        const ti2=tp==='g'?(poem?.title||''):'بند '+toFa(id);
         h+='<div class="bi '+(tp==='t'?'tbx':'gbx')+'" data-tp="'+tp+'" data-id="'+id+'">';
         h+='<button class="ndl" data-key="'+key+'">✕</button>';
         h+='<div class="bpt fa">'+(tp==='t'?'ترجیع‌بند · ':'غزل · ')+ti2+' · بیت '+toFa(ci+1)+'</div>';
@@ -4249,7 +4289,7 @@ async function toggleBm(tp,id,ci){
       else{
         const poem=_poemCache[tp+'_'+id];
         const c=poem?(poem.couplets[ci]||['','']):['',''];
-        const ti2=tp==='g'?(poem?.title||''):'بند '+id;
+        const ti2=tp==='g'?(poem?.title||''):'بند '+toFa(id);
         _bms[key]={tp,id,ci,ti2,c};
       }
       _saveMockBms();
@@ -4579,7 +4619,7 @@ function renderProfileLoggedIn(){
   h+='<div class="pr-card">';
   h+='<div class="pr-av">'+initial+'</div>';
   h+='<div class="pr-name">'+(_user.username||'کاربر')+'</div>';
-  h+='<div class="pr-email">'+toFa(_user.email||_user.phone||'')+'</div>';
+  h+='<div class="pr-email">'+toFa(_user.phone||_user.email||'')+'</div>';
   h+='</div>';
 
   h+='<div id="soluk-card-slot"></div>';
@@ -4626,7 +4666,7 @@ function renderProfileLoggedIn(){
   }
 
   h+=socialSection();
-  h+='<div class="pr-foot fa">دیوان بیدل دهلوی · نسخه 2026.12.02</div>';
+  h+='<div class="pr-foot fa">دیوان بیدل دهلوی · نسخه 2026.12.06</div>';
   h+='</div>';
   ctEl.innerHTML=h; ctEl.scrollTop=0;
   _loadReadStat();
@@ -4650,7 +4690,7 @@ async function showHistory(){
   curView='history'; setBack(true); hideSubnavs(); setNavHidden(false);
   setBnActive('profile');
   setHeader('تاریخچه','غزل‌هایی که خوانده‌اید');
-  ctEl.innerHTML='<div class="book-loader"><span></span><span></span><span></span></div>';
+  ctEl.innerHTML='<div class="book-loading"><div class="book-loader"><span></span><span></span><span></span></div><div class="book-loading-msg fa">در حال بارگذاری…</div></div>';
   const token=getToken();
   if(!token){ctEl.innerHTML='<div class="er">ابتدا وارد شوید</div>';return;}
   try{
@@ -4735,7 +4775,7 @@ function renderProfileGuest(){
   h+='</div>';
 
   h+=socialSection();
-  h+='<div class="pr-foot fa">دیوان بیدل دهلوی · نسخه 2026.12.02</div>';
+  h+='<div class="pr-foot fa">دیوان بیدل دهلوی · نسخه 2026.12.06</div>';
   h+='</div>';
   ctEl.innerHTML=h; ctEl.scrollTop=0;
 }
@@ -5045,22 +5085,28 @@ async function doSrch(commit){
   const exactKw = allKw.filter(k=>k.word===kw);
   const partialKw = allKw.filter(k=>k.word!==kw && (k.word.indexOf(kw)!==-1 || kw.indexOf(k.word)!==-1));
   const kwMatches = [...exactKw, ...partialKw].slice(0,3);
-  const [rg,rt,rz,rkh]=await Promise.all([
+  const [rg,rt,rz,rkh,rc]=await Promise.all([
     apiFetch(API_URL+'/poems/search?q='+encodeURIComponent(kw)+'&type=g'),
     apiFetch(API_URL+'/poems/search?q='+encodeURIComponent(kw)+'&type=t'),
     isAuthed() ? apiFetch(API_URL+'/poems/search?q='+encodeURIComponent(kw)+'&type=z') : null,
     isAuthed() ? apiFetch(API_URL+'/poems/search?q='+encodeURIComponent(kw)+'&type=kh') : null,
+    apiFetch(API_URL+'/poems/search?q='+encodeURIComponent(kw)+'&type=c'),
   ]);
   if(seq !== _srSeq) return; // نتیجهٔ کهنه، دور ریخته می‌شود
   resultsEl.classList.remove('sr-loading');
   const rgX = rg||{results:[]}, rtX = rt||{results:[]}, rzX = rz||{results:[]};
+  const rcX = rc||{results:[]};
   const khs = (rkh&&rkh.results)||[];   // اگر بک‌اند قدیمی باشد، خالی می‌ماند
   const ms=[];
+  // ترتیب مصوب نمایش: ترجیع‌بند، غزل، چهار عنصر، زند بیدل (واژه و خوانش جدا رندر می‌شوند)
+  for(const r of (rtX.results||[])){
+    ms.push({tp:'t',n:r.number,ti2:'بند '+toFa(r.number),matches:r.matches||[]});
+  }
   for(const r of (rgX.results||[])){
     ms.push({tp:'g',n:r.number,ti2:r.title,matches:r.matches||[]});
   }
-  for(const r of (rtX.results||[])){
-    ms.push({tp:'t',n:r.number,ti2:'بند '+toFa(r.number),matches:r.matches||[]});
+  for(const r of (rcX.results||[])){
+    ms.push({tp:'c',n:r.number,ti2:r.title,part:r.part||'',snippet:r.snippet||''});
   }
   for(const r of (rzX.results||[])){
     ms.push({tp:'z',n:r.number,ti2:r.title,snippet:r.snippet||''});
@@ -5114,7 +5160,7 @@ function renderSrchView(kw, ms, kwMatches, khs){
   const mode=_srchMode;
   const shown=[];
   for(const m of ms){
-    if(m.tp==='z'){ shown.push(m); continue; }
+    if(m.tp==='z'||m.tp==='c'){ shown.push(m); continue; }
     const picked=pickMatchForMode(m.matches, kw, mode);
     if(!picked) continue;
     const c=picked.couplet||['',''];
@@ -5123,13 +5169,14 @@ function renderSrchView(kw, ms, kwMatches, khs){
   const counts={
     g: shown.filter(m=>m.tp==='g').length,
     t: shown.filter(m=>m.tp==='t').length,
+    c: shown.filter(m=>m.tp==='c').length,
     z: shown.filter(m=>m.tp==='z').length,
     kh: khs.length,
     kw: kwMatches.length,
   };
   const types=[
-    {id:'g',label:'غزل'},{id:'t',label:'ترجیع‌بند'},{id:'z',label:'زند بیدل'},
-    {id:'kh',label:'خوانش'},{id:'kw',label:'واژه'},
+    {id:'kw',label:'واژه'},{id:'t',label:'ترجیع‌بند'},{id:'g',label:'غزل'},
+    {id:'c',label:'چهار عنصر'},{id:'z',label:'زند بیدل'},{id:'kh',label:'خوانش'},
   ];
   const tf=_srchTypeFilter;
   const totalShown = shown.length + kwMatches.length + khs.length;
@@ -5185,7 +5232,22 @@ function renderSrchView(kw, ms, kwMatches, khs){
       h += '<div class="rp">'+meanShort+'</div></div>';
     }
   }
-  // خوانش‌های مرتبط — کارت با عنوان بند، نه عنوان مقاله
+  const focusList=[];
+  for(const m of shown){
+    if(tf!=='all' && m.tp!==tf) continue;
+    if(m.tp==='t'){
+      const ridx=focusList.length; focusList.push(m);
+      h+=mkGhazalCard(m.n, m.ti2, '', kw, ' data-fc="srch" data-ridx="'+ridx+'"', [hl(m.m0,kw,mode), hl(m.m1,kw,mode)], 't', 'بند');
+    } else if(m.tp==='c'){
+      h+='<div class="ri" data-tp="c" data-n="'+m.n+'"><div class="rt fa">چهار عنصر'+(m.part?' · '+m.part:'')+'</div><div class="rti">'+m.ti2+'</div><div class="rp">'+hl(m.snippet,kw)+'</div></div>';
+    } else if(m.tp==='z'){
+      h+='<div class="ri" data-tp="z" data-n="'+m.n+'"><div class="rt fa">زند بیدل</div><div class="rti">'+m.ti2+'</div><div class="rp">'+hl(m.snippet,kw)+'</div></div>';
+    } else {
+      const ridx=focusList.length; focusList.push(m);
+      h+=mkGhazalCard(m.n, m.ti2, '', kw, ' data-fc="srch" data-ridx="'+ridx+'"', [hl(m.m0,kw,mode), hl(m.m1,kw,mode)]);
+    }
+  }
+  // خوانش‌های مرتبط — بعد از نتایج بیت‌ها (آخرین منبع در ترتیب)
   if((tf==='all' || tf==='kh') && khs.length){
     h += '<div class="kh-list srch-kh">';
     for(const k of khs){
@@ -5198,19 +5260,6 @@ function renderSrchView(kw, ms, kwMatches, khs){
       h += '</div>';
     }
     h += '</div>';
-  }
-  const focusList=[];
-  for(const m of shown){
-    if(tf!=='all' && m.tp!==tf) continue;
-    if(m.tp==='t'){
-      const ridx=focusList.length; focusList.push(m);
-      h+=mkGhazalCard(m.n, m.ti2, '', kw, ' data-fc="srch" data-ridx="'+ridx+'"', [hl(m.m0,kw,mode), hl(m.m1,kw,mode)], 't', 'بند');
-    } else if(m.tp==='z'){
-      h+='<div class="ri" data-tp="z" data-n="'+m.n+'"><div class="rt fa">زند بیدل</div><div class="rti">'+m.ti2+'</div><div class="rp">'+hl(m.snippet,kw)+'</div></div>';
-    } else {
-      const ridx=focusList.length; focusList.push(m);
-      h+=mkGhazalCard(m.n, m.ti2, '', kw, ' data-fc="srch" data-ridx="'+ridx+'"', [hl(m.m0,kw,mode), hl(m.m1,kw,mode)]);
-    }
   }
   return {filterHtml, sideHtml, html:h, focusList};
 }
@@ -5734,6 +5783,7 @@ ctEl.addEventListener('click', function(e){
     const kw=ri.dataset.kw||'';
     if(ri.dataset.tp==='g'){ history.pushState({}, '', '/ghazal/'+parseInt(ri.dataset.n)); showG(parseInt(ri.dataset.n),kw); }
     else if(ri.dataset.tp==='t'){ history.pushState({}, '', '/terjee/'+parseInt(ri.dataset.n)); showT(parseInt(ri.dataset.n),kw); }
+    else if(ri.dataset.tp==='c'){ navigate('/chahar/'+parseInt(ri.dataset.n)); }
     else if(ri.dataset.tp==='z'){ navigate('/zand/'+parseInt(ri.dataset.n)); }
     return;
   }
@@ -7183,6 +7233,20 @@ window.__rdPlayOneAt=rdPlayOneAt;
 window.addEventListener('resize',()=>{ if(rd.on) rdAlignDesktop(); });
 window.__rdStop=rdStop;
 
+// الاین ابیات با عرض فعلی دستگاه؛ هنگام تغییر اندازه یا آماده‌شدن فونت دوباره سنجیده می‌شود
+let _poemAlignTimer=null;
+function _resyncPoemAlign(){
+  if(curView!=='gh' && curView!=='tr') return;
+  clearTimeout(_poemAlignTimer);
+  _poemAlignTimer=setTimeout(()=>{ if(curView==='gh'||curView==='tr') applyPoemAlign(ctEl); },120);
+}
+window.addEventListener('resize',_resyncPoemAlign);
+window.addEventListener('orientationchange',_resyncPoemAlign);
+if(document.fonts){
+  if(document.fonts.ready) document.fonts.ready.then(_resyncPoemAlign).catch(()=>{});
+  if(document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', _resyncPoemAlign);
+}
+
 // ─── GENERIC SHEET (more / visits) ───────────
 function openSheetShell(title, subtitle, html){
   const bg=document.getElementById('more-bg');
@@ -7298,6 +7362,13 @@ function showContact(prefill){
   _ctRender();
 }
 let _ctPrefillMsg='';
+// راه تماس واقعی: موبایل بر ایمیل مقدم است؛ ایمیل ساختگی کاربران شماره‌ای (@phone.local) نمایش/ارسال نشود.
+function cfReachable(u){
+  u=u||{};
+  if(u.phone) return u.phone;
+  const em=u.email||'';
+  return /@phone\.local$/i.test(em)?'':em;
+}
 function _ctRender(){
   if(_ctSent){
     ctEl.innerHTML='<div class="ctf ctf-ok"><div class="ctf-okic"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="ctf-okt">پیام شما رسید</div><div class="ctf-oks fa">ممنون که نوشتید. اگر پاسخی لازم باشد، به '+(_ctSentTo||'شما')+' خبر می‌دهیم.</div><button class="ctf-send" id="ct-done">'+(_ctCtx?'بازگشت به غزل':'بازگشت به حساب')+'</button></div>';
@@ -7317,7 +7388,7 @@ function _ctRender(){
   h+='<textarea id="ct-msg" class="ctf-in ctf-ta" rows="6" placeholder="'+(c?'چه چیزی در این بیت نادرست است؟ اگر نسخهٔ درست را می‌دانید بنویسید.':'هر چه می‌خواهید بگویید…')+'">'+escHtmlAttr(_ctPrefillMsg)+'</textarea>';
   h+='<div class="ctf-err fa" id="ct-err"></div>';
   if(_user){
-    const nm=u.username||'کاربر', ph=toFa(u.email||u.phone||'');
+    const nm=u.username||'کاربر', ph=toFa(cfReachable(u));
     h+='<div class="ctf-lab fa">فرستنده</div><div class="ctf-who"><span class="ctf-av">'+nm.trim().charAt(0)+'</span><span class="ctf-who-tx"><b>'+nm+'</b>'+(ph?'<span class="fa" dir="ltr">'+ph+'</span>':'')+'</span><span class="ctf-lock fa"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>از حساب شما</span></div>';
   } else {
     h+='<div class="ctf-row"><div><label class="ctf-lab fa" for="ct-name">نام <small>(اختیاری)</small></label><input id="ct-name" class="ctf-in" placeholder="نام شما"></div>';
@@ -7338,7 +7409,7 @@ function _ctRender(){
     err.textContent='';
     const phEl=document.getElementById('ct-ph');
     const nameEl=document.getElementById('ct-name');
-    const contact=_user?(_user.email||_user.phone||''):(phEl?phEl.value.trim():'');
+    const contact=_user?cfReachable(_user):(phEl?phEl.value.trim():'');
     _ctSentTo=contact?toFa(contact):'';
     send.disabled=true; send.innerHTML='<span class="ctf-spin"></span>';
     const token=getToken();
@@ -7389,7 +7460,7 @@ async function handleTelegramReturn(){
   const data=await apiFetch(API_URL+'/auth/telegram/exchange',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
   if(data && data.access_token){
     setToken(data.access_token);
-    await loadUserData();
+    await _loadUser();
     hideAuthModal();
     showToast('ورود با تلگرام انجام شد');
     if(curView==='home') showHome(); else handleRoute(location.pathname,true);
@@ -7403,7 +7474,7 @@ setTimeout(handleTelegramReturn,0);
 // ─── BOOT ────────────────────────────────
 vfmInit();
 _loadMockBms();
-loadUserData().then(()=>{
+_loadUser().then(()=>{
   if(curView === 'bm') showBm();
   else if(curView === 'profile') renderProfileLoggedIn();
 });

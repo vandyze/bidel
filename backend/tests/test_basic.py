@@ -21,6 +21,24 @@ def test_search_normalizes_arabic_letters(client):
     assert r.json()["count"] == 1
 
 
+def test_search_includes_chahar_onsor(client):
+    import models
+    from database import SessionLocal
+    db = SessionLocal()
+    db.add(models.ChaharOnsor(
+        number=1, title="دیباچه", part="دیباچه", type="goftar",
+        content="<p>این متنِ آزمون برای جست‌وجوی چهار عنصر است.</p>",
+    ))
+    db.commit()
+    db.close()
+    r = client.get("/poems/search", params={"q": "آزمون", "type": "c"})
+    data = r.json()
+    assert data["count"] == 1, data
+    row = data["results"][0]
+    assert row["type"] == "c" and row["number"] == 1
+    assert "<p>" not in row["snippet"]
+
+
 def test_sitemap_uses_database_counts(client):
     xml = client.get("/sitemap.xml").text
     assert "/ghazal/1<" in xml and "/ghazal/2<" not in xml
