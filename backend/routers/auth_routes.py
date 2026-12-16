@@ -75,19 +75,23 @@ async def send_sms_otp(phone: str, code: str):
         print(f"[OTP] {phone} → {code}", flush=True)
         sys.stdout.flush()
         return
-    async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.post(
-            "https://api.sms.ir/v1/send/verify",
-            headers={"x-api-key": SMS_IR_API_KEY, "Content-Type": "application/json"},
-            json={
-                "mobile": phone.lstrip('0'),
-                "templateId": SMS_IR_TEMPLATE_ID,
-                "parameters": [{"name": "OTP", "value": code}]
-            }
-        )
-        if resp.status_code >= 400:
-            print(f"[sms] send failed: {resp.status_code} {resp.text[:200]}", flush=True)
-            raise HTTPException(status_code=502, detail="ارسال پیامک ناموفق بود")
+    try:
+        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+            resp = await client.post(
+                "https://api.sms.ir/v1/send/verify",
+                headers={"x-api-key": SMS_IR_API_KEY, "Content-Type": "application/json"},
+                json={
+                    "mobile": phone.lstrip('0'),
+                    "templateId": SMS_IR_TEMPLATE_ID,
+                    "parameters": [{"name": "OTP", "value": code}]
+                }
+            )
+    except httpx.HTTPError as exc:
+        print(f"[sms] request failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail="ارسال پیامک ناموفق بود؛ دوباره تلاش کنید")
+    if resp.status_code >= 400:
+        print(f"[sms] send failed: {resp.status_code} {resp.text[:200]}", flush=True)
+        raise HTTPException(status_code=502, detail="ارسال پیامک ناموفق بود؛ دوباره تلاش کنید")
 
 def gen_otp() -> str:
     return str(secrets.randbelow(90000) + 10000)
@@ -193,7 +197,12 @@ async def send_otp(data: SendOTPInput, db: Session = Depends(get_db)):
     db.add(otp)
     db.commit()
 
-    await send_sms_otp(data.phone, code)
+    try:
+        await send_sms_otp(data.phone, code)
+    except HTTPException:
+        db.delete(otp)
+        db.commit()
+        raise
     return {"status": "sent"}
 
 
