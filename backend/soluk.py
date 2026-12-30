@@ -463,7 +463,7 @@ def _compute_profile(db: Session, user_id: int):
     ]
     longest_streak, current_streak = _streaks(act_dates)
     reading = {
-        "ghazals_read": len(views),
+        "ghazals_read": sum(1 for v in views if v.finished_at),
         "active_days": len(act_dates),
         "current_streak": current_streak,
         "longest_streak": longest_streak,

@@ -327,6 +327,7 @@ def sitemap(db: Session = Depends(get_db)):
     urls.append(url(f"{BASE}/terjee",  "0.8"))
     urls.append(url(f"{BASE}/keywords","0.8"))
     urls.append(url(f"{BASE}/chahar",  "0.7"))
+    urls.append(url(f"{BASE}/mohit",   "0.7"))
     urls.append(url(f"{BASE}/library", "0.6"))
     urls.append(url(f"{BASE}/bidel-dehlavi", "0.9"))
     urls.append(url(f"{BASE}/en/bidel-dehlavi", "0.9"))
@@ -341,6 +342,9 @@ def sitemap(db: Session = Depends(get_db)):
     chahar_numbers = db.query(models.ChaharOnsor.number).order_by(models.ChaharOnsor.number).all()
     for (n,) in chahar_numbers:
         urls.append(url(f"{BASE}/chahar/{n}", "0.6"))
+
+    for (n,) in db.query(models.MohitAzam.number).order_by(models.MohitAzam.number).all():
+        urls.append(url(f"{BASE}/mohit/{n}", "0.6"))
 
     keywords = db.query(models.Keyword.word).order_by(models.Keyword.word).all()
     for (word,) in keywords:

@@ -1,10 +1,10 @@
-const CACHE_NAME = 'bidel-v20261216_225354';
+const CACHE_NAME = 'bidel-v20261231_013135';
 const INDEX_CACHE = 'bidel-index';   // نسخهٔ آفلاین index.html (فقط وقتی شبکه نیست استفاده می‌شود)
 const DATA_CACHE = 'bidel-data';     // پاسخ‌های شعر که کاربر دیده (برای خواندن آفلاین)
 const DATA_MAX = 400;
 
 // فقط محتوای عمومی و ثابت شعر؛ هرگز مسیرهای کاربری (auth، bookmarks، notes، profile، history)
-const DATA_RE = /^\/api\/(poems\/(ghazal|terjee|zand|chahar)\/\d+|poems\/(ghazals|terjees|zand|chahar)|keywords\/[^/]+)$/;
+const DATA_RE = /^\/api\/(poems\/(ghazal|terjee|zand|chahar|mohit)\/\d+|poems\/(ghazals|terjees|zand|chahar|mohit)|keywords\/[^/]+)$/;
 
 self.addEventListener('install', e => {
   self.skipWaiting();

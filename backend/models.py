@@ -159,6 +159,7 @@ class GhazalView(Base):
     ghazal_id = Column(Integer, ForeignKey("ghazals.id"), primary_key=True)
     view_count = Column(Integer, default=1)
     last_viewed_at = Column(DateTime, default=utcnow)
+    finished_at = Column(DateTime, nullable=True)   # نخستین باری که تا بیت آخر خوانده شد
 
     user = relationship("User", back_populates="ghazal_views")
     ghazal = relationship("Ghazal", back_populates="views")
@@ -183,6 +184,19 @@ class ChaharOnsor(Base):
     part = Column(String, nullable=True)
     type = Column(String, nullable=False)
     content = Column(Text, nullable=True)
+
+
+class MohitAzam(Base):
+    __tablename__ = "mohit_azam"
+
+    id = Column(Integer, primary_key=True, index=True)
+    number = Column(Integer, unique=True, nullable=False, index=True)
+    title = Column(String, nullable=False)
+    part = Column(String, nullable=True)
+    type = Column(String, nullable=False)      # preface | opening | topic | story
+    couplets = Column(JSON, nullable=True)
+    content = Column(Text, nullable=True)      # فقط دیباچه (نثر آمیخته به نظم)
+    note = Column(Text, nullable=True)
 
 
 class Khanesh(Base):

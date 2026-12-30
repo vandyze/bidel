@@ -39,6 +39,56 @@ def test_search_includes_chahar_onsor(client):
     assert "<p>" not in row["snippet"]
 
 
+def test_mohit_azam_list_read_and_search(client):
+    import models
+    from database import SessionLocal
+    db = SessionLocal()
+    db.add_all([
+        models.MohitAzam(number=1, title="دیباچه", type="preface", content="<p>حمد بیحد نشه آفرینی</p>"),
+        models.MohitAzam(number=2, title="حکایت", part="دور اول · جوش", type="story",
+                         couplets=[["شنیدم عجوز طریقت", "بدل دید"], ["دوم", "خرام"]]),
+    ])
+    db.commit()
+    db.close()
+    assert [s["beyt_count"] for s in client.get("/poems/mohit").json()] == [0, 2]
+    assert client.get("/poems/mohit/2").json()["couplets"][1] == ["دوم", "خرام"]
+    assert client.get("/poems/mohit/99").status_code == 404
+
+    def search(q):
+        return client.get("/poems/search", params={"q": q, "type": "m"}).json()["results"]
+    hit = search("خرام")[0]
+    assert hit["number"] == 2 and hit["matches"][0]["couplet_index"] == 1
+    assert hit["title"] == "حکایت: شنیدم عجوز طریقت"
+    pre = search("بیحد")[0]
+    assert pre["number"] == 1 and "<p>" not in pre["snippet"]
+
+    assert client.get("/poems/mohit/2/html").status_code == 404   # فقط برای خزنده‌ها
+    assert "شنیدم عجوز طریقت" in client.get("/poems/mohit/2/html", params={"preview": 1}).text
+    assert "/mohit/2" in client.get("/poems/mohit/html", params={"preview": 1}).text
+    assert "/mohit/2<" in client.get("/sitemap.xml").text
+
+
+def test_mohit_json_builds_rows(tmp_path):
+    import json
+    from mohit_json import parse_book
+    book = {
+        "preface": [
+            {"type": "paragraph", "page": 1, "text": "پارهٔ اول"},
+            {"type": "paragraph", "page": 2, "text": "دنباله . رباعی :"},
+            {"type": "verse", "page": 2, "form": None, "beyts": [["الف <b>", "ب"]]},
+        ],
+        "dors": [{"name": "دور اول", "title": "جوش", "sections": [
+            {"title": "جوش", "type": "opening", "beyts": [["یک ، دو", "سه"]]}]}],
+    }
+    f = tmp_path / "b.json"
+    f.write_text(json.dumps(book), encoding="utf-8")
+    pre, first = parse_book(f)
+    assert "<p>پارهٔ اول دنباله.</p>" in pre["content"]
+    assert "رباعی</div>" in pre["content"] and "<b>" not in pre["content"]
+    assert first["number"] == 2 and first["part"] == "دور اول · جوش"
+    assert first["couplets"] == [["یک، دو", "سه"]]
+
+
 def test_sitemap_uses_database_counts(client):
     xml = client.get("/sitemap.xml").text
     assert "/ghazal/1<" in xml and "/ghazal/2<" not in xml

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 import models
 import neighbors_index
 import recitation
+import moods
 import soluk
 from auth import hash_password, verify_password, create_access_token, decode_access_token
 from neighbors_index import cached_live_neighbors, matched_bayts
@@ -169,7 +170,7 @@ def _snippet_around(text: str, q: str, idx: int, pad: int = 40) -> str:
     return out
 
 
-_POEM_CACHE = {"g": (0.0, []), "t": (0.0, [])}
+_POEM_CACHE = {"g": (0.0, []), "t": (0.0, []), "m": (0.0, [])}
 _POEM_CACHE_TTL = 600
 
 
@@ -200,6 +201,20 @@ def _all_terjees(db):
     return _cached_poems("t", lambda: [
         _PoemRow(t.number, None, t.couplets or [])
         for t in db.query(models.Terjee).order_by(models.Terjee.number).all()])
+
+
+def _mohit_title(section):
+    """عنوان خوانا؛ «حکایت»ها هم‌نام‌اند و با مصرع اولشان از هم جدا می‌شوند."""
+    if section.type == "story" and section.couplets:
+        return f"{section.title}: {section.couplets[0][0]}"
+    return section.title
+
+
+def _all_mohit(db):
+    return _cached_poems("m", lambda: [
+        {"number": s.number, "title": _mohit_title(s), "part": s.part or "",
+         "couplets": s.couplets or [], "plain": _plain_text(s.content or "")}
+        for s in db.query(models.MohitAzam).order_by(models.MohitAzam.number).all()])
 
 
 _KHANESH_CACHE = {"t": 0.0, "rows": []}
@@ -242,7 +257,7 @@ def _khanesh_search_rows(db):
 @router.get("/poems/search")
 def search_poems(
     q: str = Query(..., min_length=2),
-    type: str = Query("g", pattern="^(g|t|z|kh|c)$"),
+    type: str = Query("g", pattern="^(g|t|z|kh|c|m)$"),
     db: Session = Depends(get_db),
 ):
     results = []
@@ -331,6 +346,25 @@ def search_poems(
                 "part": part,
                 "snippet": snippet,
                 "count": plain.count(q) + title.count(q) + part.count(q),
+            })
+    elif type == "m":
+        # محیط اعظم: بیت‌به‌بیت مثل غزل؛ دیباچه نثر است و قطعه‌ای از متنش می‌آید.
+        for section in _all_mohit(db):
+            matched = [
+                {"couplet_index": ci, "couplet": c}
+                for ci, c in enumerate(section["couplets"])
+                if any(q in hemistich for hemistich in c)
+            ]
+            idx = section["plain"].find(q)
+            if not matched and idx == -1 and q not in section["title"]:
+                continue
+            results.append({
+                "type": "m",
+                "number": section["number"],
+                "title": section["title"],
+                "part": section["part"],
+                "matches": matched,
+                "snippet": _snippet_around(section["plain"], q, idx) if idx != -1 else "",
             })
     else:
         sections = db.query(models.Zand).filter(models.Zand.content.isnot(None)).all()
@@ -531,6 +565,116 @@ def get_chahar(number: int, db: Session = Depends(get_db)):
             "type": section.type, "content": section.content}
 
 
+MOHIT_ABOUT = ("محیط اعظم، مثنوی بیدل دهلوی در بحر متقارب؛ دیباچه و هشت دور، "
+               "از «جوش اظهار خمستان وجود» تا «ختم طومار تگاپوی زبان».")
+MOHIT_BOOK = {
+    "@type": "Book",
+    "name": "محیط اعظم",
+    "author": {"@type": "Person", "name": "بیدل دهلوی",
+               "sameAs": ["https://www.wikidata.org/wiki/Q2355593"]},
+    "inLanguage": "fa",
+    "url": "https://bideli.ir/mohit",
+}
+
+
+def _mohit_page(request, preview, *, title, description, canonical, jsonld, body):
+    """قالب مشترک صفحه‌های محیط اعظم برای خزنده‌ها."""
+    ua = request.headers.get("user-agent", "").lower()
+    if not preview and not any(b in ua for b in BOT_AGENTS):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    ld = json.dumps({"@context": "https://schema.org", **jsonld}, ensure_ascii=False)
+    return HTMLResponse(content=with_og(f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>{esc(title)}</title>
+<meta name="description" content="{esc(description)}">
+<link rel="canonical" href="{canonical}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script type="application/ld+json">
+{ld}
+</script>
+<style>
+  body{{font-family:serif;max-width:720px;margin:2rem auto;padding:0 1rem;direction:rtl;line-height:2}}
+  h1{{font-size:1.8rem;margin-bottom:0.3rem}}
+  h2{{font-size:1.2rem;margin-top:1.6rem;border-bottom:1px solid #ddd;padding-bottom:0.3rem}}
+  a{{color:#5a7048;text-decoration:none}}
+  .meta{{color:#777;font-size:0.9rem;margin-bottom:1.4rem}}
+  .mz-bt{{margin-bottom:0.9rem}}
+  .back{{display:block;margin-top:2rem}}
+</style>
+</head>
+<body>
+{body}
+</body>
+</html>"""))
+
+
+@router.get("/poems/mohit")
+def list_mohit(db: Session = Depends(get_db)):
+    sections = db.query(models.MohitAzam).order_by(models.MohitAzam.number).all()
+    return [
+        {"number": s.number, "title": s.title, "part": s.part, "type": s.type,
+         "beyt_count": len(s.couplets or []),
+         "first": s.couplets[0][0] if s.couplets else None}
+        for s in sections
+    ]
+
+
+@router.get("/poems/mohit/html", include_in_schema=False)
+def get_mohit_list_html(request: Request, preview: int = 0, db: Session = Depends(get_db)):
+    sections = db.query(models.MohitAzam).order_by(models.MohitAzam.number).all()
+    if not sections:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="کتاب یافت نشد")
+    body, part = "", None
+    for s in sections:
+        if s.part and s.part != part:
+            part = s.part
+            body += f"<h2>{esc(part)}</h2>\n"
+        body += f'<p><a href="/mohit/{s.number}">{esc(_mohit_title(s))}</a></p>\n'
+    return _mohit_page(
+        request, preview,
+        title="محیط اعظم — مثنوی بیدل دهلوی | دیوان بیدل",
+        description=MOHIT_ABOUT, canonical="https://bideli.ir/mohit",
+        jsonld={**MOHIT_BOOK, "description": MOHIT_ABOUT},
+        body=f'<h1>محیط اعظم</h1>\n<div class="meta">{esc(MOHIT_ABOUT)}</div>\n<main>\n{body}</main>\n'
+             '<a class="back" href="https://bideli.ir/mohit">مشاهده در سایت بیدلی ←</a>')
+
+
+def _get_mohit_or_404(number, db):
+    section = db.query(models.MohitAzam).filter(models.MohitAzam.number == number).first()
+    if not section:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="بخش یافت نشد")
+    return section
+
+
+@router.get("/poems/mohit/{number}/html", include_in_schema=False)
+def get_mohit_html(number: int, request: Request, preview: int = 0, db: Session = Depends(get_db)):
+    section = _get_mohit_or_404(number, db)
+    couplets = section.couplets or []
+    title = _mohit_title(section)
+    text = section.content or "".join(
+        f'<div class="mz-bt"><div>{esc(a)}</div><div>{esc(b)}</div></div>\n' for a, b in couplets)
+    description = " / ".join(couplets[0]) if couplets else _plain_text(section.content or "")[:160]
+    canonical = f"https://bideli.ir/mohit/{number}"
+    meta = f"{section.part} · محیط اعظم" if section.part else "محیط اعظم"
+    return _mohit_page(
+        request, preview,
+        title=f"{title} — محیط اعظم | دیوان بیدل دهلوی",
+        description=description, canonical=canonical,
+        jsonld={"@type": "Chapter", "name": title, "isPartOf": MOHIT_BOOK,
+                "author": MOHIT_BOOK["author"], "inLanguage": "fa", "url": canonical},
+        body=f'<h1>{esc(title)}</h1>\n<div class="meta">{esc(meta)}</div>\n<main>\n{text}</main>\n'
+             '<a class="back" href="https://bideli.ir/mohit">بازگشت به فهرست محیط اعظم ←</a>')
+
+
+@router.get("/poems/mohit/{number}")
+def get_mohit(number: int, db: Session = Depends(get_db)):
+    s = _get_mohit_or_404(number, db)
+    return {"number": s.number, "title": s.title, "part": s.part, "type": s.type,
+            "couplets": s.couplets or [], "content": s.content, "note": s.note}
+
+
 @router.get("/poems/ghazal/{number}/html", include_in_schema=False)
 def get_ghazal_html(number: int, request: Request, preview: int = 0, db: Session = Depends(get_db)):
     ua = request.headers.get("user-agent", "").lower()
@@ -577,6 +721,20 @@ def get_ghazal_html(number: int, request: Request, preview: int = 0, db: Session
 </html>"""
 
     return HTMLResponse(content=with_og(html))
+
+
+@router.get("/poems/ghazal/{number}/similar")
+def get_similar_ghazals(
+    number: int,
+    mood: str = Query("", pattern="^(" + "|".join(soluk.MAQAM_ORDER) + ")?$"),
+    limit: int = Query(6, ge=1, le=20),
+    db: Session = Depends(get_db),
+):
+    """غزل‌های هم‌حال؛ mood یعنی همین حال ولی با گرایش بیشتر به آن وادی."""
+    result = moods.similar(db, number, mood, limit)
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="غزل هم‌حالی پیدا نشد")
+    return result
 
 
 @router.get("/poems/ghazal/{number}/keywords")

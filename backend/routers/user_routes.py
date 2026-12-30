@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
+import moods
 import neighbors_index
 import soluk
 from auth import hash_password, verify_password, create_access_token, decode_access_token
@@ -273,6 +274,30 @@ def record_ghazal_view(
     return {"view_count": view.view_count, "last_viewed_at": view.last_viewed_at}
 
 
+@router.post("/history/ghazal/{number}/finish")
+def finish_ghazal(
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """غزل تا بیت آخر خوانده شد؛ فقط بار نخست در راه سلوک شمرده می‌شود."""
+    ghazal = db.query(models.Ghazal).filter(models.Ghazal.number == number).first()
+    if not ghazal:
+        raise HTTPException(status_code=404, detail="Ghazal not found")
+    view = db.query(models.GhazalView).filter_by(
+        user_id=current_user.id, ghazal_id=ghazal.id).first()
+    now = utcnow()
+    if view is None:
+        view = models.GhazalView(user_id=current_user.id, ghazal_id=ghazal.id, last_viewed_at=now)
+        db.add(view)
+    first_time = view.finished_at is None
+    if first_time:
+        view.finished_at = now
+        db.commit()
+        soluk.invalidate(current_user.id)
+    return {"first_time": first_time}
+
+
 @router.get("/history/ghazal/{number}")
 def get_ghazal_view(
     number: int,
@@ -440,6 +465,27 @@ def get_ghazal_visits(
 def get_soluk(db: Session = Depends(get_db),
               current_user: models.User = Depends(get_current_user)):
     return soluk.get_profile(db, current_user.id)
+
+
+@router.get("/profile/soluk/path")
+def get_soluk_path(db: Session = Depends(get_db),
+                   current_user: models.User = Depends(get_current_user)):
+    """جای کاربر در راه هفت وادی (شمار غزل‌های تا آخر خوانده) و حال‌وهوای خوانده‌هایش."""
+    read = [
+        r[0] for r in db.query(models.Ghazal.number)
+        .join(models.GhazalView, models.GhazalView.ghazal_id == models.Ghazal.id)
+        .filter(models.GhazalView.user_id == current_user.id,
+                models.GhazalView.finished_at.isnot(None))
+        .order_by(models.GhazalView.finished_at.desc())
+        .all()
+    ]
+    done = set(read)
+    fresh = [r[0] for r in db.query(models.Ghazal.number).all() if r[0] not in done]
+    return {
+        "read": len(read),
+        "next": random.choice(fresh) if fresh else 1,
+        "taste": moods.taste(db, read),
+    }
 
 
 @router.get("/profile/soluk/maqam/{maqam_id}")

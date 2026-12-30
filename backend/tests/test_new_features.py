@@ -164,3 +164,71 @@ def test_telegram_next_redirect_is_safe(client, monkeypatch):
         follow_redirects=False,
     )
     assert cb2.headers["location"].startswith("https://example.test/#tg_code=")
+
+
+def test_soluk_path_counts_finished_ghazals_once(client, tokens):
+    import models
+    db = _db()
+    try:
+        db.add(models.Ghazal(number=9101, title="راه", couplets=[["الف", "ب"]]))
+        db.commit()
+    finally:
+        db.close()
+    h = tokens["admin"]
+    assert client.get("/profile/soluk/path").status_code in (401, 403)
+
+    before = client.get("/profile/soluk/path", headers=h).json()["read"]
+    client.post("/history/ghazal/9101", headers=h)  # فقط باز کردن، شمرده نمی‌شود
+    assert client.get("/profile/soluk/path", headers=h).json()["read"] == before
+
+    assert client.post("/history/ghazal/9101/finish", headers=h).json()["first_time"] is True
+    assert client.post("/history/ghazal/9101/finish", headers=h).json()["first_time"] is False
+    path = client.get("/profile/soluk/path", headers=h).json()
+    assert path["read"] == before + 1
+    assert path["next"] != 9101 and path["taste"] is None
+    assert client.post("/history/ghazal/999999/finish", headers=h).status_code == 404
+
+
+def test_similar_ghazals_and_taste(client, tokens):
+    import models
+    import moods
+    db = _db()
+    try:
+        words = [models.Keyword(word=f"هم‌حال{i}", maqam=m)
+                 for i, m in enumerate(["عشق", "طلب", "فنا", "سایر"])]
+        db.add_all(words)
+        db.flush()
+
+        def ghazal(number, counts):
+            g = models.Ghazal(number=number, title=f"غ{number}", couplets=[["یک", "دو"]])
+            db.add(g)
+            db.flush()
+            db.add_all(models.GhazalKeyword(ghazal_id=g.id, keyword_id=w.id, count=c)
+                       for w, c in zip(words, counts) if c)
+        ghazal(9201, [9, 3, 1, 1])
+        ghazal(9202, [8, 3, 1, 5])   # هم‌شکل با اولی
+        ghazal(9203, [1, 2, 9, 1])   # فنای پررنگ
+        ghazal(9204, [9, 3, 0, 0])   # واژهٔ کم: کنار گذاشته می‌شود
+        for n in range(9210, 9218):
+            ghazal(n, [6, 1, 1, 1])
+        db.commit()
+    finally:
+        db.close()
+    moods.invalidate()
+
+    r = client.get("/poems/ghazal/9201/similar", params={"limit": 20}).json()
+    order = [x["number"] for x in r["items"]]
+    assert r["base"]["number"] == 9201 and r["base"]["scores"]["eshgh"] == 1
+    assert order[0] == 9202 and order[-1] == 9203
+    assert 9201 not in order and 9204 not in order
+
+    lean = client.get("/poems/ghazal/9201/similar", params={"mood": "fana", "limit": 20}).json()
+    assert [x["number"] for x in lean["items"]].index(9203) < order.index(9203)
+    assert client.get("/poems/ghazal/9204/similar").status_code == 404
+    assert client.get("/poems/ghazal/9201/similar", params={"mood": "x"}).status_code == 422
+
+    h = tokens["admin"]
+    for n in range(9210, 9218):
+        client.post(f"/history/ghazal/{n}/finish", headers=h)
+    taste = client.get("/profile/soluk/path", headers=h).json()["taste"]
+    assert taste["eshgh"] == 1 and 0 < taste["fana"] < 1

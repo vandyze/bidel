@@ -6,6 +6,7 @@ from pathlib import Path
 from database import SessionLocal, engine
 import models
 from chahar_md import parse_book
+import mohit_json
 from import_recitation import import_recitation
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -14,6 +15,7 @@ VAZN_PATH = DATA_DIR / "ganjoor_vazn.json"
 TERJEE_PATH = DATA_DIR / "terjee.json"
 ZAND_PATH = DATA_DIR / "zand.json"
 CHAHAR_PATH = DATA_DIR / "chahar-onsor-baznevesi.md"
+MOHIT_PATH = DATA_DIR / "mohit-e-azam.json"
 
 
 def import_ghazals(db):
@@ -106,6 +108,18 @@ def import_chahar(db):
     print(f"Re-imported {len(records)} chahar onsor sections (replaced previous).")
 
 
+def import_mohit(db):
+    if not MOHIT_PATH.exists():
+        print("Mohit-e Azam source not found. Skipping.")
+        return
+
+    rows = mohit_json.parse_book(MOHIT_PATH)
+    db.query(models.MohitAzam).delete()
+    db.bulk_save_objects([models.MohitAzam(**row) for row in rows])
+    db.commit()
+    print(f"Re-imported {len(rows)} mohit-e azam sections (replaced previous).")
+
+
 if __name__ == "__main__":
     models.Base.metadata.create_all(bind=engine)
     db = SessionLocal()
@@ -114,6 +128,7 @@ if __name__ == "__main__":
         import_terjee(db)
         import_zand(db)
         import_chahar(db)
+        import_mohit(db)
         import_recitation(db)
         print("Done.")
     except Exception as e:
