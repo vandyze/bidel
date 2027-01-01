@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 from database import SessionLocal, engine
+import import_cooccurrence
 import models
 from chahar_md import parse_book
 import mohit_json
@@ -18,14 +19,49 @@ CHAHAR_PATH = DATA_DIR / "chahar-onsor-baznevesi.md"
 MOHIT_PATH = DATA_DIR / "mohit-e-azam.json"
 
 
-def import_ghazals(db):
-    existing = db.query(models.Ghazal).count()
-    if existing > 0:
-        print(f"Ghazals already imported ({existing} records). Skipping.")
+def _hemistichs(couplets):
+    return " ".join(h for c in couplets if isinstance(c, list) for h in c if h)
+
+
+def sync_ghazals(db, data):
+    """متن غزل‌های موجود را با ghazals.json یکی می‌کند و داده‌های وابسته به متن را تازه می‌کند."""
+    changed = []
+    for g in db.query(models.Ghazal).all():
+        entry = data.get(str(g.number))
+        if entry and entry["c"] != g.couplets:
+            g.couplets = entry["c"]
+            changed.append(g)
+    if not changed:
+        print("Ghazals already up to date.")
         return
 
+    # همان شمارش import_keywords، فقط برای غزل‌های تغییرکرده
+    words = {k.id: k.word for k in db.query(models.Keyword).all()}
+    texts = {g.id: _hemistichs(g.couplets) for g in changed}
+    links = {}
+    for link in db.query(models.GhazalKeyword).all():
+        if link.ghazal_id in texts:
+            links[link.ghazal_id, link.keyword_id] = link
+    for gid, text in texts.items():
+        for kid, word in words.items():
+            count, link = text.count(word), links.get((gid, kid))
+            if link and not count:
+                db.delete(link)
+            elif link and link.count != count:
+                link.count = count
+            elif count and not link:
+                db.add(models.GhazalKeyword(ghazal_id=gid, keyword_id=kid, count=count))
+    db.commit()
+    print(f"Updated the text of {len(changed)} ghazals.")
+
+
+def import_ghazals(db):
     with open(GHAZALS_PATH, encoding="utf-8") as f:
         data = json.load(f)
+
+    if db.query(models.Ghazal).count() > 0:
+        sync_ghazals(db, data)
+        return
 
     vazn_data = {}
     if VAZN_PATH.exists():
@@ -130,6 +166,7 @@ if __name__ == "__main__":
         import_chahar(db)
         import_mohit(db)
         import_recitation(db)
+        import_cooccurrence.main()      # هر بار، تا اجرای نیمه‌کاره هم جبران شود
         print("Done.")
     except Exception as e:
         db.rollback()

@@ -12,7 +12,25 @@ import models
 import recitation
 from database import SessionLocal, engine
 
+# غزل‌هایی که پس از ضبط، تعداد بیتشان از روی نسخهٔ چاپی اصلاح شد (شمارهٔ بیت از صفر)
+DROPPED_BEYT = {1018: 9, 1500: 9}      # بیت تکراری که از متن حذف شد
+SPLIT_BEYT = {1579: 1}                 # دو بیتِ درهم‌رفته: هر مصراعِ ضبط، یک بیت متن است
+
 JSON_RE = re.compile(r"^bidel_g(\d{4})\.json$")
+
+
+def _fit_to_text(number, beyts, couplet_count):
+    """زمان‌بندی ضبط را با متن اصلاح‌شده هم‌اندازه می‌کند."""
+    if not isinstance(beyts, list):
+        return beyts
+    if number in DROPPED_BEYT and len(beyts) == couplet_count + 1:
+        i = DROPPED_BEYT[number]
+        return beyts[:i] + beyts[i + 1:]
+    if number in SPLIT_BEYT and len(beyts) == couplet_count - 1:
+        i = SPLIT_BEYT[number]
+        parts = [{"start": a, "end": b, "hemistichs": [[a, b], [a, b]]} for a, b in beyts[i]["hemistichs"]]
+        return beyts[:i] + parts + beyts[i + 1:]
+    return beyts
 
 
 def _valid_beyts(beyts, couplet_count, duration):
@@ -87,7 +105,8 @@ def import_recitation(db, directory: Path | None = None, verbose: bool = True) -
                 print(f"[recitation] {path.name}: json نامعتبر ({exc})")
             continue
 
-        beyts, err = _valid_beyts(data.get("beyts"), ghazals[number], duration)
+        beyts, err = _valid_beyts(
+            _fit_to_text(number, data.get("beyts"), ghazals[number]), ghazals[number], duration)
         if err:
             stats["mismatch"] += 1
             if verbose:
